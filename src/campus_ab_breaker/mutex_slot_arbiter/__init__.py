@@ -7,6 +7,7 @@ from .contracts import (
     MutexSlotRule,
 )
 from .service import MutexSlotArbiterService
+from .slot_arbiter import rule_priority_sort_key
 
 __all__ = [
     "MutexConflictRecord",
@@ -14,4 +15,5 @@ __all__ = [
     "MutexRouteDecision",
     "MutexSlotArbiterService",
     "MutexSlotRule",
+    "rule_priority_sort_key",
 ]

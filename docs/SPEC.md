@@ -10,11 +10,12 @@ core/campus_wal_db.py
   └── campus_exp_epoch_db (M6)
         ├── mutex_slot_arbiter (M2) ──> grad_bucket_assigner (M1)
         ├── report_rate_circuit (M4)
-        └── campus_ab_chronicle (M7) ──> M2, M3, M4, M5, M6
+        ├── campus_ab_chronicle (M7) ──> M2, M3, M4, M5, M6
+        └── degree_quota_reconciler (M8) ──> M2 (contracts/__init__), M1 (contracts)
 ```
 
 - 所有跨模块引用严格限定于各子包的 `__init__.py`、`contracts.py` 或 `service.py`。
-- 禁止穿透导入兄弟子包的算法内部文件（`bucket_hasher.py`、`slot_arbiter.py`、`drift_ztest.py`、`report_breaker.py`、`slot_quota_guard.py`、`epoch_wal_store.py`、`chronicle_ledger.py`）。
+- 禁止穿透导入兄弟子包的算法内部文件（`bucket_hasher.py`、`slot_arbiter.py`、`drift_ztest.py`、`report_breaker.py`、`slot_quota_guard.py`、`epoch_wal_store.py`、`chronicle_ledger.py`、`quota_reconciler.py`）。
 
 ## 2. 核心数学与数值规格
 
@@ -44,6 +45,17 @@ core/campus_wal_db.py
   - `OPEN -> HALF_OPEN`：`elapsed_cooldown_seconds >= cooldown_seconds`。
   - `HALF_OPEN -> CLOSED`：探针样本达标且未越限；`HALF_OPEN -> LOCKED_ROLLBACK`：探针再次越限。
 
+### 2.5 学历档配额对账（M8）
+- 具体学历档：`associate` / `bachelor` / `master` / `phd`；`all` 为全学历通配，不构成独立档。
+- 对每层 × 每档，按规范仲裁键 `(-priority_tier, -is_breaker_shield, rule_id)` 计算该档学生逐桶唯一胜者，得到各实验**有效配额** `effective(d, exp)`；同一学生每层最多进入一个实验。
+- **承诺配额**：`committed(d) = Σ declared(d, exp)（未声明的实验取 effective）`；档位容量 `capacity(d)` 默认 `total_buckets`，可由发布载荷 `degree_capacities` 或配置覆盖。
+- 发布阻断条件（任一触发即拒绝）：
+  - `DEGREE_CAPACITY_EXCEEDED`：`committed(d) > capacity(d)`。
+  - `ALL_DEGREE_COVERAGE_LOST`：某全学历实验在某档的有效桶数 `< min_all_degree_coverage_buckets`（默认 1）。
+  - `TARGETED_SAMPLE_INSUFFICIENT`：某定向实验在本档的有效桶数 `< min_targeted_sample_buckets`（默认 30，取自 `min_exposure_samples`）。
+- 不同学历档的定向规则可共用桶位（互不计入对方档承诺）；声明承诺高于有效配额时记 `commitment_shortfalls`（非阻断告警）。
+- 对账分离：路由决策中仅落入其他学历专用桶的学生标记 `EXCLUDED` / `FOREIGN_DEGREE_ONLY_BUCKET`，台账 `foreign_degree_exclusions` 单列且不计入 `experiment_counts` 对照组。
+
 ## 3. 容限与错误码契约
 
 | 错误类 | HTTP 状态码 | `error_code` | 触发条件 |
@@ -52,3 +64,4 @@ core/campus_wal_db.py
 | `EpochConflictError` | 409 | `EPOCH_VERSION_CONFLICT` | `expected_version` 与数据库当前版本不一致 |
 | `StaleConfigHashError` | 409 | `STALE_CONFIG_HASH` | 请求携带的 `expected_config_hash` 与当前世代哈希不匹配 |
 | `CircuitBrokenError` | 400 | `CIRCUIT_BREAKER_OPEN` | 显式拦截已熔断实验的强制投放请求 |
+| `DegreeQuotaReconcileError` | 400 | `DEGREE_QUOTA_RECONCILE_FAILED` | 发布时学历档承诺超容量、全学历覆盖丢失或定向样本不足 |

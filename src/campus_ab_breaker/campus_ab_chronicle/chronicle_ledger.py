@@ -31,7 +31,9 @@ CREATE TABLE IF NOT EXISTS campus_effective_views (
     rejected_count INTEGER NOT NULL,
     experiment_counts_json TEXT NOT NULL,
     decisions_json TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    excluded_count INTEGER NOT NULL DEFAULT 0,
+    foreign_degree_exclusions_json TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE TABLE IF NOT EXISTS campus_breaker_tickets (
@@ -52,6 +54,13 @@ CREATE TABLE IF NOT EXISTS campus_breaker_tickets (
 """
 
 
+# Columns added after the initial schema; applied idempotently via ALTER TABLE.
+EFFECTIVE_VIEW_MIGRATIONS = {
+    "excluded_count": "ALTER TABLE campus_effective_views ADD COLUMN excluded_count INTEGER NOT NULL DEFAULT 0",
+    "foreign_degree_exclusions_json": "ALTER TABLE campus_effective_views ADD COLUMN foreign_degree_exclusions_json TEXT NOT NULL DEFAULT '[]'",
+}
+
+
 class ChronicleLedgerStore:
     """SQLite WAL store persisting effective mutex routing views and breaker stop-loss tickets."""
 
@@ -67,6 +76,13 @@ class ChronicleLedgerStore:
                     ddl = stmt.strip()
                     if ddl:
                         conn.execute(ddl)
+                existing_cols = {
+                    str(row["name"])
+                    for row in conn.execute("PRAGMA table_info(campus_effective_views)").fetchall()
+                }
+                for column, alter_sql in EFFECTIVE_VIEW_MIGRATIONS.items():
+                    if column not in existing_cols:
+                        conn.execute(alter_sql)
         finally:
             conn.close()
 
@@ -80,8 +96,9 @@ class ChronicleLedgerStore:
                     INSERT INTO campus_effective_views (
                         view_id, epoch_version, config_hash, total_requests,
                         routed_count, preempted_count, rejected_count,
-                        experiment_counts_json, decisions_json, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        experiment_counts_json, decisions_json, created_at,
+                        excluded_count, foreign_degree_exclusions_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         view.view_id,
@@ -94,6 +111,8 @@ class ChronicleLedgerStore:
                         json.dumps(view.experiment_counts, sort_keys=True, ensure_ascii=False),
                         json.dumps(view.decisions, sort_keys=True, ensure_ascii=False),
                         view.created_at,
+                        view.excluded_count,
+                        json.dumps(view.foreign_degree_exclusions, sort_keys=True, ensure_ascii=False),
                     ),
                 )
         finally:
@@ -164,6 +183,8 @@ class ChronicleLedgerStore:
                 experiment_counts=json.loads(row["experiment_counts_json"]),
                 decisions=json.loads(row["decisions_json"]),
                 created_at=str(row["created_at"]),
+                excluded_count=int(row["excluded_count"]),
+                foreign_degree_exclusions=json.loads(row["foreign_degree_exclusions_json"]),
             )
             for row in view_rows
         ]

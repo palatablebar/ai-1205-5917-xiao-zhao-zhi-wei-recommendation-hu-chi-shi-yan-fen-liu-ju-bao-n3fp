@@ -165,6 +165,54 @@ class TestMutexSlotArbiter(unittest.TestCase):
         )
         self.assertEqual(dec_master.selected_experiment_id, "exp_all")
 
+    def test_foreign_degree_only_bucket_excluded_not_fallback(self) -> None:
+        """Student landing in a bucket reserved for other degrees is EXCLUDED, not sent to control."""
+        arbiter = MutexSlotArbiterService()
+        arbiter.load_ad_hoc_rules(
+            layer_id="rerank_layer",
+            rules=[
+                MutexSlotRule("r_bach", "exp_bach", "rerank_layer", 0, 1000, priority_tier=400, target_degree="bachelor"),
+            ],
+            total_buckets=1000,
+        )
+        dec_master = arbiter.route_request(
+            GradSessionRequest(request_id="m2", grad_uid="grad_m2", layer_id="rerank_layer", degree_level="master")
+        )
+        self.assertEqual(dec_master.status, "EXCLUDED")
+        self.assertEqual(dec_master.reason_code, "FOREIGN_DEGREE_ONLY_BUCKET")
+        self.assertEqual(dec_master.selected_experiment_id, "excluded_foreign_degree_bucket")
+        self.assertEqual(dec_master.degree_level, "master")
+        self.assertIsNotNone(dec_master.bucket_id)
+
+        dec_bachelor = arbiter.route_request(
+            GradSessionRequest(request_id="b2", grad_uid="grad_b2", layer_id="rerank_layer", degree_level="bachelor")
+        )
+        self.assertEqual(dec_bachelor.status, "ROUTED")
+        self.assertEqual(dec_bachelor.selected_experiment_id, "exp_bach")
+
+    def test_unallocated_bucket_still_falls_back_to_control(self) -> None:
+        """Bucket covered by no rule at all keeps the UNALLOCATED_BUCKET_FALLBACK control path."""
+        arbiter = MutexSlotArbiterService()
+        arbiter.load_ad_hoc_rules(
+            layer_id="rerank_layer",
+            rules=[
+                MutexSlotRule("r_partial", "exp_partial", "rerank_layer", 0, 100, priority_tier=300),
+            ],
+            total_buckets=1000,
+        )
+        assigner = GradBucketAssignerService(total_buckets=1000, epoch_salt="ad_hoc_salt")
+        fallback_decision = None
+        for idx in range(400):
+            req = GradSessionRequest(request_id=f"u{idx}", grad_uid=f"grad_u_{idx}", layer_id="rerank_layer")
+            bucket = assigner.assign_single(req).bucket_id
+            if bucket is not None and bucket >= 100:
+                fallback_decision = arbiter.route_request(req)
+                break
+        assert fallback_decision is not None
+        self.assertEqual(fallback_decision.status, "FALLBACK")
+        self.assertEqual(fallback_decision.reason_code, "UNALLOCATED_BUCKET_FALLBACK")
+        self.assertEqual(fallback_decision.selected_experiment_id, "exp_campus_control_baseline")
+
     def test_unknown_layer_routes_to_fallback(self) -> None:
         """Requests for an unconfigured layer fall back cleanly with UNKNOWN_EXPERIMENT_LAYER."""
         arbiter = MutexSlotArbiterService()

@@ -236,6 +236,104 @@ class TestCampusAbEndToEnd(unittest.TestCase):
             self.assertEqual(runtime.breaker.active_config_hash, before_hash)
             self.assertEqual(runtime.chronicle.active_config_hash, before_hash)
 
+    def test_http_publish_degree_quota_gate_and_foreign_degree_exclusion(self) -> None:
+        """HTTP publish reconciles degree quotas (400 on breach) and routing quarantines foreign-degree buckets."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            server, _runtime = create_http_server(
+                host="127.0.0.1",
+                port=0,
+                db_path=Path(tmpdir) / "http_quota.db",
+            )
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base_url = f"http://127.0.0.1:{port}"
+            try:
+                ok_pub = urllib.request.Request(
+                    f"{base_url}/api/v1/campus-ab/epoch/publish",
+                    data=json.dumps(
+                        {
+                            "expected_version": 1,
+                            "epoch_label": "quota_checked_wave",
+                            "degree_quota_commitments": {"exp_cold_boost_v2": {"bachelor": 250}},
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(ok_pub, timeout=3) as resp:
+                    self.assertEqual(resp.status, 200)
+                    published = json.loads(resp.read().decode("utf-8"))
+                    report = published["degree_quota_report"]
+                    self.assertTrue(report["reconciled_ok"])
+                    bachelor_ledgers = [
+                        ledger
+                        for ledger in report["tier_ledgers"]
+                        if ledger["degree_level"] == "bachelor"
+                    ]
+                    self.assertEqual(len(bachelor_ledgers), 3)
+                    self.assertTrue(all(l["committed_ok"] for l in bachelor_ledgers))
+
+                over_pub = urllib.request.Request(
+                    f"{base_url}/api/v1/campus-ab/epoch/publish",
+                    data=json.dumps(
+                        {
+                            "expected_version": 2,
+                            "epoch_label": "over_committed_wave",
+                            "degree_quota_commitments": {
+                                "exp_recall_dual_tower_v3": {"bachelor": 600},
+                                "exp_recall_major_kg_v2": {"bachelor": 600},
+                            },
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(over_pub, timeout=3)
+                self.assertEqual(ctx.exception.code, 400)
+                err_body = json.loads(ctx.exception.read().decode("utf-8"))
+                self.assertEqual(err_body["error_code"], "DEGREE_QUOTA_RECONCILE_FAILED")
+                self.assertTrue(
+                    any(
+                        v["code"] == "DEGREE_CAPACITY_EXCEEDED"
+                        for v in err_body["details"]["violations"]
+                    )
+                )
+
+                with urllib.request.urlopen(f"{base_url}/healthz", timeout=3) as resp:
+                    health = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(health["epoch_version"], 2)
+
+                route_req = urllib.request.Request(
+                    f"{base_url}/api/v1/campus-ab/route",
+                    data=json.dumps(
+                        {
+                            "requests": [
+                                {
+                                    "request_id": "mx_1",
+                                    "grad_uid": "grad_2026_master_0",
+                                    "degree_level": "master",
+                                    "layer_id": "rerank_layer",
+                                }
+                            ]
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(route_req, timeout=3) as resp:
+                    routed = json.loads(resp.read().decode("utf-8"))
+                    decision = routed["decisions"][0]
+                    self.assertEqual(decision["status"], "EXCLUDED")
+                    self.assertEqual(decision["reason_code"], "FOREIGN_DEGREE_ONLY_BUCKET")
+                    self.assertEqual(routed["excluded_count"], 1)
+                    self.assertNotIn("exp_campus_control_baseline", routed["experiment_counts"])
+                    self.assertEqual(len(routed["foreign_degree_exclusions"]), 1)
+            finally:
+                server.shutdown()
+                server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,6 +20,7 @@
 | 举报熔断器 | 计算虚假岗位举报后验风险并驱动四态止损状态机 | `POST /api/v1/campus-ab/guardrail/trip` | `src/campus_ab_breaker/report_rate_circuit/report_breaker.py` `src/campus_ab_breaker/report_rate_circuit/contracts.py` `src/campus_ab_breaker/report_rate_circuit/service.py` | `tests/test_report_rate_circuit.py` |
 | 配额余额守卫 | 按 `Decimal` 最大余额法切分互斥层桶配额并校验总额守恒 | `campus_ab_breaker.quota_remainder_guard.QuotaRemainderGuardService` | `src/campus_ab_breaker/quota_remainder_guard/slot_quota_guard.py` `src/campus_ab_breaker/quota_remainder_guard/contracts.py` `src/campus_ab_breaker/quota_remainder_guard/service.py` | `tests/test_quota_remainder_guard.py` |
 | 实验世代状态库 | 通过 SQLite WAL 乐观锁发布/回滚世代并广播 `config_hash` | `POST /api/v1/campus-ab/epoch/publish` | `src/campus_ab_breaker/campus_exp_epoch_db/epoch_wal_store.py` `src/campus_ab_breaker/campus_exp_epoch_db/contracts.py` `src/campus_ab_breaker/campus_exp_epoch_db/service.py` | `tests/test_campus_exp_epoch_db.py` |
+| 学历档配额对账 | 发布前按层×学历档核对承诺配额与有效配额、全学历覆盖与定向样本量，违规即拒绝发布 | `POST /api/v1/campus-ab/epoch/publish`（载荷 `degree_capacities` / `degree_quota_commitments`） | `src/campus_ab_breaker/degree_quota_reconciler/quota_reconciler.py` `src/campus_ab_breaker/degree_quota_reconciler/contracts.py` `src/campus_ab_breaker/degree_quota_reconciler/service.py` | `tests/test_degree_quota_reconciler.py` |
 | 生效视图与台账 | 持久化互斥生效视图与熔断止损单并原子导出 JSON 快照 | `GET /api/v1/campus-ab/chronicle/recent` | `src/campus_ab_breaker/campus_ab_chronicle/chronicle_ledger.py` `src/campus_ab_breaker/campus_ab_chronicle/contracts.py` `src/campus_ab_breaker/campus_ab_chronicle/service.py` | `tests/test_campus_ab_chronicle.py` |
 
 ## 3. 边界条件与可靠性设计
@@ -36,11 +37,15 @@
 | 空集与零正样本安全评测 | 实验桶曝光数为 0 或样本单侧为空桶；直觉处理易导致：Z 检验与 SRM 卡方出现 `0/0` `ZeroDivisionError` 或误告警 | 返回显式状态码 `EMPTY_BUCKET` / `ZERO_TOTAL_EXPOSURES` / `INSUFFICIENT_SAMPLE` | `src/campus_ab_breaker/exposure_drift_monitor/drift_ztest.py:79` | `tests/test_exposure_drift_monitor.py::TestExposureDriftMonitor::test_empty_bucket_zero_denominator_guard` |
 | 单条与拼批推理结果一致性 | 批分流混入空 UID、非法层或乱序请求；直觉处理易导致：批统计或全局状态污染相邻正常应届生请求的桶号 | 单条与批路由共用纯函数内核 `assign_single_kernel`，逐条独立隔离异常请求 | `src/campus_ab_breaker/grad_bucket_assigner/bucket_hasher.py:44` | `tests/test_grad_bucket_assigner.py::TestGradBucketAssigner::test_single_vs_batch_invariance` |
 | 版本与参数变更缓存自动失效 | 发布、回滚或熔断更新世代后下游继续复用旧缓存；直觉处理易导致：槽位仲裁、熔断阈值与台账沿用陈旧规则造成错分流 | `campus_exp_epoch_db` 广播新 `config_hash` 至 M2/M4/M7，清理旧缓存并拒绝陈旧 `expected_config_hash` | `src/campus_ab_breaker/campus_exp_epoch_db/service.py:41` | `tests/test_end_to_end.py::TestCampusAbEndToEnd::test_cross_module_config_hash_propagation_on_publish_and_rollback` |
+| 学历档配额超承诺发布 | 定向实验共用桶位、全学历与定向实验争桶时，纸面承诺可能超过该学历档物理容量；直觉处理易导致：发布后才发现样本不够、对比做不成 | 发布前按层×档核算承诺（声明值，未声明取有效桶数）≤ 档容量、全学历实验每档覆盖 ≥ 下限、定向实验本档有效桶 ≥ 最小样本量，任一不满足抛 `DegreeQuotaReconcileError` 且世代不落库 | `src/campus_ab_breaker/degree_quota_reconciler/quota_reconciler.py:1` | `tests/test_degree_quota_reconciler.py::TestDegreeQuotaReconciler::test_declared_commitments_exceeding_capacity_are_blocking` |
+| 跨学历专用桶污染对照组 | 学生仅落入其他学历专用桶时被默认并入对照组；直觉处理易导致：对照组混入结构性无资格样本，对账失真 | 路由决策标记 `EXCLUDED` / `FOREIGN_DEGREE_ONLY_BUCKET`，台账 `foreign_degree_exclusions` 单列持久化且不计入 `experiment_counts` | `src/campus_ab_breaker/mutex_slot_arbiter/slot_arbiter.py:114` `src/campus_ab_breaker/campus_ab_chronicle/service.py:51` | `tests/test_campus_ab_chronicle.py::TestCampusAbChronicle::test_excluded_decisions_itemized_separately_not_counted_in_control` |
 
 ## 4. 核心不变式与一致性约束
 
 - **分桶批不变性**：任意合法 `GradSessionRequest`，在单条接口与混杂脏数据的批量接口中得到的 `bucket_id` 与 `hash_digest_prefix` 逐位一致。
 - **配额守恒律**：经 `QuotaRemainderGuardService` 切分的半开区间 `[start_bucket, end_bucket)` 无间隙、无重叠，且 `sum(bucket_count) == total_buckets`。
+- **学历档容量律**：每层每学历档的承诺配额（声明值，未声明取有效桶数）不超过该档容量；全学历实验在每档保有有效覆盖，定向实验在本档有效桶数不低于最小样本量，否则世代发布被拒绝且不落库。
+- **互斥唯一律**：同一学生在每层最多进入一个实验；仅落入其他学历专用桶的学生在台账中单列，不计入任何实验组（含对照组）。
 - **数值误差上界**：`stable_logsumexp` 与 `stable_softmax` 在 `±500` 极端输入下相对 `Decimal` 参考值的绝对误差 `< 1e-6`；Welford 方差相对 `statistics.variance` 误差 `< 1e-9`。
 - **配置一致性**：每次世代发布、回滚或熔断停机后，`mutex_slot_arbiter`、`report_rate_circuit` 与 `campus_ab_chronicle` 持有的 `active_config_hash` 与 `campus_exp_epoch_db` 严格相等。
 

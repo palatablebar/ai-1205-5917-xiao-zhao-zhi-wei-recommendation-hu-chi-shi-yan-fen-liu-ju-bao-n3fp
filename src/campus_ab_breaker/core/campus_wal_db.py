@@ -58,6 +58,13 @@ class CircuitBrokenError(CampusAbError):
         super().__init__("CIRCUIT_BREAKER_OPEN", message, details)
 
 
+class DegreeQuotaReconcileError(CampusAbError):
+    """Raised when a publish-time degree-tier quota reconciliation rejects the epoch."""
+
+    def __init__(self, message: str, details: dict[str, Any] | None = None) -> None:
+        super().__init__("DEGREE_QUOTA_RECONCILE_FAILED", message, details)
+
+
 def utc_now_iso() -> str:
     """Return ISO-8601 UTC timestamp string with second precision."""
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()

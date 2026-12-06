@@ -86,6 +86,53 @@ class TestCampusAbChronicle(unittest.TestCase):
             self.assertEqual(view.rejected_count, 1)
             self.assertEqual(view.experiment_counts, {"exp_a": 1, "exp_ctrl": 2})
 
+    def test_excluded_decisions_itemized_separately_not_counted_in_control(self) -> None:
+        """Foreign-degree-bucket students are listed separately and excluded from control counts."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "excl.db"
+            chronicle = CampusAbChronicleService(db_path=db_path)
+            decisions = [
+                MutexRouteDecision("1", "g1", "rerank_layer", 120, "r1", "exp_bach", status="ROUTED", degree_level="bachelor"),
+                MutexRouteDecision("2", "g2", "rerank_layer", 700, "fallback_unallocated", "exp_campus_control_baseline", status="FALLBACK", degree_level="master"),
+                MutexRouteDecision(
+                    "3", "g3", "rerank_layer", 150,
+                    "excluded_foreign_degree_bucket", "excluded_foreign_degree_bucket",
+                    status="EXCLUDED", reason_code="FOREIGN_DEGREE_ONLY_BUCKET", degree_level="master",
+                ),
+                MutexRouteDecision(
+                    "4", "g4", "rerank_layer", 180,
+                    "excluded_foreign_degree_bucket", "excluded_foreign_degree_bucket",
+                    status="EXCLUDED", reason_code="FOREIGN_DEGREE_ONLY_BUCKET", degree_level="phd",
+                ),
+            ]
+            view = chronicle.record_routing_view(decisions, epoch_version=1, config_hash="h1")
+            self.assertEqual(view.total_requests, 4)
+            self.assertEqual(view.excluded_count, 2)
+            self.assertEqual(
+                view.experiment_counts,
+                {"exp_bach": 1, "exp_campus_control_baseline": 1},
+            )
+            self.assertEqual(
+                [item["grad_uid"] for item in view.foreign_degree_exclusions],
+                ["g3", "g4"],
+            )
+            self.assertEqual(
+                {item["reason_code"] for item in view.foreign_degree_exclusions},
+                {"FOREIGN_DEGREE_ONLY_BUCKET"},
+            )
+            self.assertEqual(
+                {item["degree_level"] for item in view.foreign_degree_exclusions},
+                {"master", "phd"},
+            )
+
+            reopened = CampusAbChronicleService(db_path=db_path)
+            bundle = reopened.recent_bundle(limit=5)
+            self.assertEqual(len(bundle.effective_views), 1)
+            persisted = bundle.effective_views[0]
+            self.assertEqual(persisted.excluded_count, 2)
+            self.assertEqual(len(persisted.foreign_degree_exclusions), 2)
+            self.assertNotIn("excluded_foreign_degree_bucket", persisted.experiment_counts)
+
     def test_record_breaker_ticket_persists(self) -> None:
         """Stop-loss breaker tickets persist into SQLite WAL and appear in recent_bundle."""
         with tempfile.TemporaryDirectory() as tmpdir:

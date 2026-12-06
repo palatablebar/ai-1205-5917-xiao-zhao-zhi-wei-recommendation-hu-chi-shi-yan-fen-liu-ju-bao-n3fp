@@ -7,6 +7,10 @@
   "min_exposure_samples": 30,
   "variance_epsilon": 1e-12,
   "quota_conservation_tolerance": 0,
+  "degree_quota_policy": {
+    "min_all_degree_coverage_buckets": 1,
+    "min_targeted_sample_buckets": 30
+  },
   "layers": [
     "recall_layer",
     "rerank_layer",

@@ -120,14 +120,21 @@ def select_rule_for_bucket(
 ) -> tuple[MutexSlotRule | None, list[str], bool, str]:
     """Select single highest-priority eligible rule for bucket_id and apply breaker preemption."""
     deg = degree_level.lower().strip() or "all"
-    candidates = [
+    covering = [
         rule
         for rule in table.ordered_rules
         if rule.start_bucket <= bucket_id < rule.end_bucket
-        and (rule.target_degree == "all" or rule.target_degree == deg)
+    ]
+    candidates = [
+        rule
+        for rule in covering
+        if rule.target_degree == "all" or rule.target_degree == deg
     ]
     if not candidates:
-        return None, [], False, "UNALLOCATED_BUCKET_FALLBACK"
+        # Bucket is reserved exclusively for other degree tiers: the student must be
+        # quarantined from every experiment group instead of polluting the control.
+        reason = "FOREIGN_DEGREE_ONLY_BUCKET" if covering else "UNALLOCATED_BUCKET_FALLBACK"
+        return None, [], False, reason
 
     winner = candidates[0]
     suppressed = [item.rule_id for item in candidates[1:]]

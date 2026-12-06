@@ -20,6 +20,8 @@ class EffectiveMutexView:
     experiment_counts: dict[str, int]
     decisions: list[dict[str, Any]]
     created_at: str
+    excluded_count: int = 0
+    foreign_degree_exclusions: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -33,6 +35,8 @@ class EffectiveMutexView:
             "experiment_counts": self.experiment_counts,
             "decisions": self.decisions,
             "created_at": self.created_at,
+            "excluded_count": self.excluded_count,
+            "foreign_degree_exclusions": self.foreign_degree_exclusions,
         }
 
 

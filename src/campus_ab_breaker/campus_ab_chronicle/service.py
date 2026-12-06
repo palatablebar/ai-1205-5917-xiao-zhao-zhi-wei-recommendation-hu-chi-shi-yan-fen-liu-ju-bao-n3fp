@@ -48,13 +48,31 @@ class CampusAbChronicleService:
         epoch_version: int | None = None,
         config_hash: str | None = None,
     ) -> EffectiveMutexView:
-        """Aggregate and persist a zero-contamination mutex effective routing view."""
+        """Aggregate and persist a zero-contamination mutex effective routing view.
+
+        Students quarantined with status EXCLUDED (foreign-degree-only buckets) are
+        itemized separately in the ledger and never counted into any experiment
+        group, including the control baseline.
+        """
         ver = self._active_epoch_version if epoch_version is None else epoch_version
         cfg_hash = self._active_config_hash if config_hash is None else config_hash
         routed = sum(1 for d in decisions if d.status == "ROUTED")
         preempted = sum(1 for d in decisions if d.status == "PREEMPTED")
         rejected = sum(1 for d in decisions if d.status == "REJECTED")
-        exp_counts = dict(sorted(Counter(d.selected_experiment_id for d in decisions).items()))
+        excluded = [d for d in decisions if d.status == "EXCLUDED"]
+        countable = [d for d in decisions if d.status != "EXCLUDED"]
+        exp_counts = dict(sorted(Counter(d.selected_experiment_id for d in countable).items()))
+        foreign_exclusions = [
+            {
+                "request_id": d.request_id,
+                "grad_uid": d.grad_uid,
+                "layer_id": d.layer_id,
+                "degree_level": d.degree_level,
+                "bucket_id": d.bucket_id,
+                "reason_code": d.reason_code,
+            }
+            for d in excluded
+        ]
         created = utc_now_iso()
         digest_src = f"{ver}|{cfg_hash}|{len(decisions)}|{created}".encode("utf-8")
         view_id = f"view_{hashlib.sha256(digest_src).hexdigest()[:12]}"
@@ -70,6 +88,8 @@ class CampusAbChronicleService:
             experiment_counts=exp_counts,
             decisions=[d.to_dict() for d in decisions],
             created_at=created,
+            excluded_count=len(excluded),
+            foreign_degree_exclusions=foreign_exclusions,
         )
         self.store.insert_effective_view(view)
         return view

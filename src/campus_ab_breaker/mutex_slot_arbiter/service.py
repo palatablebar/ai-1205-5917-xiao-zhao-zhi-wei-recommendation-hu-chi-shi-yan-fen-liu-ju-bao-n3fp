@@ -133,6 +133,7 @@ class MutexSlotArbiterService:
                 config_hash=self._config_hash,
                 status="FALLBACK",
                 reason_code="UNKNOWN_EXPERIMENT_LAYER",
+                degree_level=request.degree_level,
             )
 
         assigner = GradBucketAssignerService(
@@ -155,6 +156,7 @@ class MutexSlotArbiterService:
                 config_hash=self._config_hash,
                 status="REJECTED",
                 reason_code=bucket_res.reason_code,
+                degree_level=bucket_res.degree_level,
             )
 
         winner, suppressed, preempted, reason = select_rule_for_bucket(
@@ -165,6 +167,24 @@ class MutexSlotArbiterService:
             fallback_experiment_id=self.fallback_experiment_id,
         )
         if winner is None:
+            if reason == "FOREIGN_DEGREE_ONLY_BUCKET":
+                # Student landed in a bucket reserved exclusively for other degree
+                # tiers: quarantine from every experiment group (incl. control).
+                return MutexRouteDecision(
+                    request_id=request.request_id,
+                    grad_uid=bucket_res.normalized_grad_uid,
+                    layer_id=request.layer_id,
+                    bucket_id=bucket_res.bucket_id,
+                    selected_rule_id="excluded_foreign_degree_bucket",
+                    selected_experiment_id="excluded_foreign_degree_bucket",
+                    suppressed_rule_ids=suppressed,
+                    breaker_preempted=False,
+                    epoch_version=self._epoch_version,
+                    config_hash=self._config_hash,
+                    status="EXCLUDED",
+                    reason_code=reason,
+                    degree_level=bucket_res.degree_level,
+                )
             return MutexRouteDecision(
                 request_id=request.request_id,
                 grad_uid=bucket_res.normalized_grad_uid,
@@ -178,6 +198,7 @@ class MutexSlotArbiterService:
                 config_hash=self._config_hash,
                 status="FALLBACK",
                 reason_code=reason,
+                degree_level=bucket_res.degree_level,
             )
         return MutexRouteDecision(
             request_id=request.request_id,
@@ -192,6 +213,7 @@ class MutexSlotArbiterService:
             config_hash=self._config_hash,
             status="PREEMPTED" if preempted else "ROUTED",
             reason_code=reason,
+            degree_level=bucket_res.degree_level,
         )
 
     def route_batch(

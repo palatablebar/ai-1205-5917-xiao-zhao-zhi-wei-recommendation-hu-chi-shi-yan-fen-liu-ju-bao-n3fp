@@ -2,9 +2,9 @@
 
 # campus_ab_breaker · 校招职位推荐互斥实验分流与举报超标熔断引擎
 
-面向应届生校招职位推荐在线实验与虚假岗位举报护栏的零外部依赖（Python 3.11 标准库）工程引擎。系统通过确定性哈希分桶、最大余额配额切分、显式优先级互斥仲裁、Welford 在线曝光漂移检验、数值稳定后验举报熔断、SQLite WAL 乐观锁世代库及原子台账导出，确保实验零污染分流与举报超标自动止损。
+面向应届生校招职位推荐在线实验与虚假岗位举报护栏的零外部依赖（Python 3.11 标准库）工程引擎。系统通过确定性哈希分桶、最大余额配额切分、显式优先级互斥仲裁、Welford 在线曝光漂移检验、数值稳定后验举报熔断、SQLite WAL 乐观锁世代库、发布前学历档配额对账及原子台账导出，确保实验零污染分流与举报超标自动止损。
 
-## 架构与七大独立子包
+## 架构与八大独立子包
 
 | 模块 | 子包路径 | 职责摘要 |
 |---|---|---|
@@ -15,6 +15,7 @@
 | M5 配额余额守卫 | `src/campus_ab_breaker/quota_remainder_guard/` | `Decimal` 最大余额法切分互斥槽位与总配额精确守恒 |
 | M6 实验世代状态库 | `src/campus_ab_breaker/campus_exp_epoch_db/` | SQLite WAL `BEGIN IMMEDIATE` 乐观锁更新、回滚与 `config_hash` 广播 |
 | M7 生效台账 | `src/campus_ab_breaker/campus_ab_chronicle/` | 互斥生效视图、举报熔断止损单持久化台账与原子 JSON 导出 |
+| M8 学历档配额对账 | `src/campus_ab_breaker/degree_quota_reconciler/` | 发布前核对各学历档承诺/有效分流配额、全学历覆盖与定向样本量，违规拒绝发布 |
 
 ## 快速运行（Python 3.11 纯标准库）
 

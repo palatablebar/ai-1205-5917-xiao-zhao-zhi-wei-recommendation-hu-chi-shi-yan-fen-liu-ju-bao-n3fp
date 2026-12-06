@@ -109,6 +109,7 @@ class MutexRouteDecision:
     config_hash: str = ""
     status: str = "ROUTED"
     reason_code: str = "OK"
+    degree_level: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -124,4 +125,5 @@ class MutexRouteDecision:
             "config_hash": self.config_hash,
             "status": self.status,
             "reason_code": self.reason_code,
+            "degree_level": self.degree_level,
         }

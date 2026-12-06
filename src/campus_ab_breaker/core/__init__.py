@@ -3,6 +3,7 @@
 from .campus_wal_db import (
     CampusAbError,
     CircuitBrokenError,
+    DegreeQuotaReconcileError,
     EpochConflictError,
     InvalidTrafficSpecError,
     StaleConfigHashError,
@@ -18,6 +19,7 @@ from .campus_wal_db import (
 __all__ = [
     "CampusAbError",
     "CircuitBrokenError",
+    "DegreeQuotaReconcileError",
     "EpochConflictError",
     "InvalidTrafficSpecError",
     "StaleConfigHashError",

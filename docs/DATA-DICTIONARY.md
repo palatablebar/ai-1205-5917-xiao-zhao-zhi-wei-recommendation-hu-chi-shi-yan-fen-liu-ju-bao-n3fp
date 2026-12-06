@@ -14,6 +14,19 @@
 | `priority_tier` | `integer` | 100..500 | 显式仲裁优先级，数值越大越优先 |
 | `is_breaker_shield` | `boolean` | `true` / `false` | 虚假岗位防护盾标记，在同优先级中优先胜出 |
 
+## 1.1 世代发布载荷的学历档配额治理字段
+
+| 字段 | 类型 | 约束/格式 | 说明 |
+|---|---|---|---|
+| `degree_capacities` | `object<string, integer>` | 键为 `bachelor` / `master` / `phd` / `associate`，值为正整数桶数 | 各学历档容量覆盖；缺省档取 `total_buckets` |
+| `degree_quota_commitments` | `object<string, object<string, integer>>` | 实验 ID →（学历档或 `all` → 非负整数桶数） | 发布时声明的各学历档承诺配额；`all` 展开至每个具体档 |
+| `degree_quota_report` | `object` | 发布成功响应内嵌 | 各层×各档承诺/有效配额、全学历覆盖、定向样本与缺口对账单 |
+| `status`（路由决策） | `string` | `ROUTED` / `PREEMPTED` / `FALLBACK` / `REJECTED` / `EXCLUDED` | `EXCLUDED` 表示学生仅落入其他学历专用桶，被隔离于所有实验组 |
+| `reason_code`（路由决策） | `string` | 见路由实现 | `FOREIGN_DEGREE_ONLY_BUCKET`：桶位仅被其他学历专用规则覆盖；`UNALLOCATED_BUCKET_FALLBACK`：桶位无任何规则覆盖 |
+| `degree_level`（路由决策） | `string` | 同学历过滤条件 | 决策快照中学生的归一化学历档 |
+| `excluded_count` | `integer` | `>= 0` | 生效视图中被隔离的跨学历桶学生数 |
+| `foreign_degree_exclusions` | `array<object>` | 元素含 `request_id` / `grad_uid` / `layer_id` / `degree_level` / `bucket_id` / `reason_code` | 台账单列的跨学历桶学生明细，不计入 `experiment_counts` |
+
 ## 2. 虚假岗位举报窗口与止损单字段
 
 | 字段 | 类型 | 约束 | 说明 |
@@ -58,6 +71,8 @@
 - `experiment_counts_json TEXT NOT NULL`
 - `decisions_json TEXT NOT NULL`
 - `created_at TEXT NOT NULL`
+- `excluded_count INTEGER NOT NULL DEFAULT 0`
+- `foreign_degree_exclusions_json TEXT NOT NULL DEFAULT '[]'`
 
 ### `campus_breaker_tickets`
 - `seq_id INTEGER PRIMARY KEY AUTOINCREMENT`

@@ -19,6 +19,7 @@ from .campus_exp_epoch_db import (
     EpochSnapshot,
 )
 from .core import CampusAbError, InvalidTrafficSpecError, load_json_file
+from .degree_quota_reconciler import DegreeQuotaPolicy, DegreeQuotaReconcilerService
 from .exposure_drift_monitor import ExposureDriftMonitorService
 from .grad_bucket_assigner import GradSessionRequest
 from .mutex_slot_arbiter import MutexSlotArbiterService
@@ -69,6 +70,14 @@ class CampusAbRuntime:
         )
         self.quota_guard = QuotaRemainderGuardService(
             default_total_buckets=int(self.defaults.get("total_buckets", 1000))
+        )
+        degree_policy_raw = dict(self.defaults.get("degree_quota_policy", {}))
+        degree_policy_raw.setdefault(
+            "min_targeted_sample_buckets",
+            int(self.defaults.get("min_exposure_samples", 30)),
+        )
+        self.degree_reconciler = DegreeQuotaReconcilerService(
+            policy=DegreeQuotaPolicy.from_dict(degree_policy_raw)
         )
         self._lock = threading.RLock()
 
@@ -130,6 +139,8 @@ class CampusAbRuntime:
                 "routed_count": view.routed_count,
                 "preempted_count": view.preempted_count,
                 "rejected_count": view.rejected_count,
+                "excluded_count": view.excluded_count,
+                "foreign_degree_exclusions": view.foreign_degree_exclusions,
                 "experiment_counts": view.experiment_counts,
                 "decisions": [d.to_dict() for d in decisions],
             }
@@ -187,8 +198,18 @@ class CampusAbRuntime:
                 actor=str(payload.get("actor", "api_operator")),
                 reason=str(payload.get("reason", "api_epoch_publish")),
             )
+            # Reconcile per-degree-tier committed/effective quotas before the
+            # topology is persisted; any breached tier rejects the publish.
+            quota_report = self.degree_reconciler.reconcile_publish_request(
+                layers=req.layers,
+                total_buckets=req.total_buckets,
+                degree_capacities=payload.get("degree_capacities"),
+                degree_quota_commitments=payload.get("degree_quota_commitments"),
+            )
             transition = self.epoch_db.publish_epoch(req)
-            return transition.to_dict()
+            result = transition.to_dict()
+            result["degree_quota_report"] = quota_report.to_dict()
+            return result
 
     def recent_chronicle(self, limit: int = 20) -> dict[str, Any]:
         with self._lock:
